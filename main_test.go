@@ -230,6 +230,62 @@ func TestRandomInt_FullCoverageWithSkew(t *testing.T) {
 	}
 }
 
+func TestRandomInt_WideRange(t *testing.T) {
+	// Ranges whose width overflows int must stay in bounds and reach both
+	// halves of the range, rather than collapsing onto min.
+	ranges := []struct{ min, max int }{
+		{math.MinInt, math.MaxInt},
+		{0, math.MaxInt},
+		{math.MinInt, 0},
+		{math.MinInt + 1, math.MaxInt - 1},
+	}
+	for _, r := range ranges {
+		mid := r.min/2 + r.max/2
+		for _, skew := range []string{"", "low", "high"} {
+			rs := newRandSource()
+			below, odd := 0, 0
+			const n = 10_000
+			for i := 0; i < n; i++ {
+				v, err := randomInt(rs, r.min, r.max, skew, 2.0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if v < r.min || v > r.max {
+					t.Fatalf("[%d,%d] skew=%q: out of range: %d", r.min, r.max, skew, v)
+				}
+				if v < mid {
+					below++
+				}
+				if v%2 != 0 {
+					odd++
+				}
+			}
+			// Expected fraction below mid: 0.5 uniform, ~0.71 low, ~0.29 high.
+			want := map[string]float64{"": 0.5, "low": math.Sqrt(0.5), "high": 1 - math.Sqrt(0.5)}[skew]
+			if got := float64(below) / n; math.Abs(got-want) > 0.05 {
+				t.Errorf("[%d,%d] skew=%q: fraction below midpoint = %.3f, want ~%.3f", r.min, r.max, skew, got, want)
+			}
+			// Without skew, the low-order bits must be random too.
+			if got := float64(odd) / n; skew == "" && math.Abs(got-0.5) > 0.05 {
+				t.Errorf("[%d,%d]: fraction odd = %.3f, want ~0.5", r.min, r.max, got)
+			}
+		}
+	}
+}
+
+func TestRandomInt_WideRangeSkewHighMax(t *testing.T) {
+	// Strong skew rounds the unit value up to exactly 1.0; the result must
+	// clamp to max instead of wrapping around.
+	rs := deterministicSource(1<<53 - 1)
+	v, err := randomInt(rs, math.MinInt, math.MaxInt, "high", 5.0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v != math.MaxInt {
+		t.Errorf("got %d, want %d", v, math.MaxInt)
+	}
+}
+
 // --- randomFloat (deterministic) --------------------------------------------
 
 func TestRandomFloat_Bounds(t *testing.T) {

@@ -124,7 +124,7 @@ Run the test suite with:
 go test -v ./...
 ```
 
-The test harness in `main_test.go` includes 23 tests split across two categories:
+The test harness in `main_test.go` includes 26 tests split across two categories:
 
 ### Deterministic Tests
 
@@ -142,6 +142,7 @@ These use a pre-loaded `randSource` with known uint64 values so results are full
   * Crafted inputs that map to range extremes stay within bounds
   * `min == max` returns that single value
   * `min > max` returns an error
+  * Ranges too wide for a signed 64-bit difference stay in bounds and are not collapsed onto `min`
   * Every float result equals itself when re-rounded to 8 decimal places
 
 ### Probabilistic Tests

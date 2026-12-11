@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"math"
+	"math/bits"
 	"os"
 	"os/signal"
 )
@@ -54,23 +55,55 @@ func applySkew(u float64, skew string, strength float64) float64 {
 	}
 }
 
+// uniformUint64 returns an unbiased integer in [0, width] using all 64 random
+// bits. It uses Lemire's multiply-shift method with rejection.
+func uniformUint64(rs *randSource, width uint64) (uint64, error) {
+	n, err := rs.Uint64()
+	if err != nil {
+		return 0, err
+	}
+	if width == math.MaxUint64 {
+		return n, nil // width+1 would overflow; every uint64 is valid
+	}
+	span := width + 1
+	hi, lo := bits.Mul64(n, span)
+	if lo < span {
+		threshold := -span % span // 2^64 mod span
+		for lo < threshold {
+			if n, err = rs.Uint64(); err != nil {
+				return 0, err
+			}
+			hi, lo = bits.Mul64(n, span)
+		}
+	}
+	return hi, nil
+}
+
+// randomInt returns an int in [min, max].
 func randomInt(rs *randSource, min, max int, skew string, strength float64) (int, error) {
 	if min > max {
 		return 0, fmt.Errorf("min (%d) > max (%d)", min, max)
 	}
 	const mask = (1 << 53) - 1
+	// Unsigned arithmetic is modular, so the width is correct even when
+	// max-min does not fit in an int.
+	width := uint64(max) - uint64(min)
+	if skew == "" && width > mask {
+		// A 53-bit float can't reach every value in a range this wide.
+		offset, err := uniformUint64(rs, width)
+		return int(uint64(min) + offset), err
+	}
 	n, err := rs.Uint64()
 	if err != nil {
 		return 0, err
 	}
 	unit := float64(n&mask) / float64(mask+1) // [0,1)
 	unit = applySkew(unit, skew, strength)
-	span := float64(max - min + 1)
-	v := int(unit*span) + min
-	if v > max {
-		v = max
+	offset := width
+	if f := unit * (float64(width) + 1); f < float64(width) {
+		offset = uint64(f)
 	}
-	return v, nil
+	return int(uint64(min) + offset), nil
 }
 
 // randomFloat returns a float64 in [min, max) rounded to 8 decimal places.
