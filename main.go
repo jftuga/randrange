@@ -6,32 +6,44 @@ import (
 	"encoding/binary"
 	"flag"
 	"fmt"
+	"io"
 	"math"
 	"math/bits"
+	mathrand "math/rand/v2"
 	"os"
 	"os/signal"
 )
 
 const pgmName = "randrange"
-const pgmVersion = "0.3.1"
+const pgmVersion = "0.4.0"
 const pgmUrl = "https://github.com/jftuga/randrange"
 const pgmDisclaimer = "DISCLAIMER: This program is vibe-coded. Use at your own risk."
 
-// randSource batches reads from crypto/rand to reduce syscall overhead.
+// randSource batches reads from src to reduce syscall overhead.
 type randSource struct {
+	src io.Reader
 	buf []byte
 	pos int
 }
 
 const randBufSize = 4096 // 512 uint64s per syscall
 
+// newRandSource returns a cryptographically-strong, unrepeatable source.
 func newRandSource() *randSource {
-	return &randSource{buf: make([]byte, randBufSize), pos: randBufSize}
+	return &randSource{src: rand.Reader, buf: make([]byte, randBufSize), pos: randBufSize}
+}
+
+// newSeededRandSource returns a repeatable source: the same seed always yields
+// the same sequence. A 64-bit seed is guessable, so it is not for secrets.
+func newSeededRandSource(seed uint64) *randSource {
+	var key [32]byte
+	binary.LittleEndian.PutUint64(key[:], seed)
+	return &randSource{src: mathrand.NewChaCha8(key), buf: make([]byte, randBufSize), pos: randBufSize}
 }
 
 func (r *randSource) Uint64() (uint64, error) {
 	if r.pos+8 > len(r.buf) {
-		if _, err := rand.Read(r.buf); err != nil {
+		if _, err := io.ReadFull(r.src, r.buf); err != nil {
 			return 0, err
 		}
 		r.pos = 0
@@ -127,8 +139,8 @@ func randomFloat(rs *randSource, min, max float64, skew string, strength float64
 	return result, nil
 }
 
-// generate prints count random numbers in [start, end], one per line.
-func generate(start, end int, count int, floats bool, skew string, skewStrength float64) error {
+// generate prints count random numbers from rs in [start, end], one per line.
+func generate(rs *randSource, start, end int, count int, floats bool, skew string, skewStrength float64) error {
 	if count < 0 {
 		return fmt.Errorf("negative count: %d", count)
 	}
@@ -137,7 +149,6 @@ func generate(start, end int, count int, floats bool, skew string, skewStrength 
 	registerSIGINFO(sigCh)
 	defer signal.Stop(sigCh)
 
-	rs := newRandSource()
 	w := bufio.NewWriter(os.Stdout)
 	defer w.Flush()
 
@@ -175,6 +186,7 @@ func main() {
 		floats       = flag.Bool("floats", false, "generate floats instead of integers")
 		skew         = flag.String("skew", "", "skew distribution: 'low' (toward start) or 'high' (toward end)")
 		skewStrength = flag.Float64("skew-strength", 2.0, "skew intensity: 1.0=uniform, higher=more skewed")
+		seed         = flag.Uint64("seed", 0, "seed for repeatable output; not cryptographically strong (default random)")
 		version      = flag.Bool("version", false, "display version and exit")
 	)
 	flag.Parse()
@@ -192,10 +204,13 @@ func main() {
 		fmt.Fprintln(os.Stderr, "error: -skew-strength must be >= 1.0")
 		os.Exit(1)
 	}
-	skewStrengthSet := false
+	var skewStrengthSet, seedSet bool
 	flag.Visit(func(f *flag.Flag) {
-		if f.Name == "skew-strength" {
+		switch f.Name {
+		case "skew-strength":
 			skewStrengthSet = true
+		case "seed":
+			seedSet = true
 		}
 	})
 	if skewStrengthSet && *skew == "" {
@@ -203,7 +218,12 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err := generate(*start, *end, *count, *floats, *skew, *skewStrength); err != nil {
+	rs := newRandSource()
+	if seedSet { // checked via Visit because 0 is a valid seed
+		rs = newSeededRandSource(*seed)
+	}
+
+	if err := generate(rs, *start, *end, *count, *floats, *skew, *skewStrength); err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
 	}

@@ -17,8 +17,7 @@ func approxEqual(a, b, tol float64) bool {
 
 // deterministicSource builds a *randSource pre-loaded with known uint64 values.
 // Each value is encoded little-endian into the buffer so Uint64() returns them
-// in order. When the buffer is exhausted it wraps (crypto/rand.Read refills it,
-// but for tests we pre-fill so the first len(vals) calls are deterministic).
+// in order. It has no src, so drawing more than len(vals) values panics.
 func deterministicSource(vals ...uint64) *randSource {
 	buf := make([]byte, len(vals)*8)
 	for i, v := range vals {
@@ -42,6 +41,56 @@ func median(vals []float64) float64 {
 		return (vals[n/2-1] + vals[n/2]) / 2
 	}
 	return vals[n/2]
+}
+
+// --- seeded source (deterministic) ------------------------------------------
+
+func TestSeed_Golden(t *testing.T) {
+	// Pins the output for one seed. If this fails, existing users' seeds no
+	// longer reproduce their data: that is a breaking change.
+	rs := newSeededRandSource(42)
+	for i, want := range []int{755, 988, 812, 720, 488} {
+		v, err := randomInt(rs, 0, 1000, "", 1.0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v != want {
+			t.Errorf("value %d: got %d, want %d", i, v, want)
+		}
+	}
+}
+
+func TestSeed_SameSeedRepeats(t *testing.T) {
+	// 2000 draws spans several buffer refills.
+	a, b := newSeededRandSource(0), newSeededRandSource(0)
+	for i := 0; i < 2000; i++ {
+		va, err := a.Uint64()
+		if err != nil {
+			t.Fatal(err)
+		}
+		vb, err := b.Uint64()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if va != vb {
+			t.Fatalf("draw %d: %d != %d", i, va, vb)
+		}
+	}
+}
+
+func TestSeed_DifferentSeedsDiffer(t *testing.T) {
+	// Includes seeds differing only in the highest bits, to catch truncation.
+	seen := map[uint64]uint64{}
+	for _, seed := range []uint64{0, 1, 2, 1 << 32, 1 << 63, math.MaxUint64} {
+		v, err := newSeededRandSource(seed).Uint64()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if prev, ok := seen[v]; ok {
+			t.Errorf("seeds %d and %d both start with %d", prev, seed, v)
+		}
+		seen[v] = seed
+	}
 }
 
 // --- applySkew (deterministic) ----------------------------------------------
