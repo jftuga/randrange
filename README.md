@@ -3,7 +3,7 @@
 ![Code Base: AI Vibes](https://img.shields.io/badge/Code%20Base-AI%20Vibes%20%F0%9F%A4%A0-blue)
 
 
-A tiny, zero-dependency Go utility that prints cryptographically-strong random numbers to stdout.
+A tiny, zero-dependency Go utility that prints cryptographically-strong random numbers to stdout. An optional seed makes the output repeatable instead.
 
 ## Disclaimer
 
@@ -37,6 +37,7 @@ Flags:
 | `-floats`        | false   | Generate floats (8-decimal precision) instead of integers |
 | `-skew`          |         | Skew distribution: `low` (toward start) or `high` (toward end) |
 | `-skew-strength` | 2.0     | Skew intensity: 1.0 = uniform, higher = more skewed |
+| `-seed`          | random  | Seed for repeatable output (0 to 18446744073709551615); not cryptographically strong |
 
 ## Examples
 
@@ -89,6 +90,16 @@ $ randrange -start 0 -end 1000 -count 5 -floats -skew high -skew-strength 4.0
 999.35220846
 ```
 
+The same 5 integers every time:
+```bash
+$ randrange -start 1 -end 100 -seed 42
+76
+99
+82
+72
+49
+```
+
 ## Progress Status
 
 On macOS and BSD systems, pressing **Ctrl-T** while `randrange` is running sends a `SIGINFO` signal, which causes it to print the current progress to stderr:
@@ -110,9 +121,16 @@ The `-skew` flag uses a power-law transformation to bias the distribution while 
 | 3.0 | Strong clustering toward the chosen end |
 | 5.0+ | Very aggressive — most values packed near one end |
 
+## Seed
+
+By default every run is different. With `-seed`, the same seed and flags always produce the same output, so a test dataset can be regenerated from its command line alone. Any seed is valid, including `0`.
+
+* Changing only `-count` keeps the sequence: a longer run starts with the same numbers as a shorter one.
+* **Do not use `-seed` for passwords, tokens, or other secrets.** Anyone who knows or guesses the seed can reproduce the output.
+
 ## Notes
 
-* Uses `crypto/rand` for cryptographic strength.
+* Uses `crypto/rand` for cryptographic strength, unless `-seed` is given, in which case it uses ChaCha8 from `math/rand/v2`.
 * Floats are rounded to 8 decimal places.
 * No external dependencies; plain `go run` or `go build` is enough.
 
@@ -124,7 +142,7 @@ Run the test suite with:
 go test -v ./...
 ```
 
-The test harness in `main_test.go` includes 23 tests split across two categories:
+The test harness in `main_test.go` includes 29 tests split across two categories:
 
 ### Deterministic Tests
 
@@ -138,10 +156,15 @@ These use a pre-loaded `randSource` with known uint64 values so results are full
   * Monotonicity: output preserves input ordering
   * No-skew passthrough: empty string returns input at any strength
 
+* **Seed** — verifies repeatability:
+  * Pinned output for a known seed, so a change that would break existing seeds is caught
+  * The same seed repeats, and different seeds differ
+
 * **`randomInt` / `randomFloat`** — verifies range and error handling:
   * Crafted inputs that map to range extremes stay within bounds
   * `min == max` returns that single value
   * `min > max` returns an error
+  * Ranges too wide for a signed 64-bit difference stay in bounds and are not collapsed onto `min`
   * Every float result equals itself when re-rounded to 8 decimal places
 
 ### Probabilistic Tests

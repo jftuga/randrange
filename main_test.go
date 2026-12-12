@@ -17,8 +17,7 @@ func approxEqual(a, b, tol float64) bool {
 
 // deterministicSource builds a *randSource pre-loaded with known uint64 values.
 // Each value is encoded little-endian into the buffer so Uint64() returns them
-// in order. When the buffer is exhausted it wraps (crypto/rand.Read refills it,
-// but for tests we pre-fill so the first len(vals) calls are deterministic).
+// in order. It has no src, so drawing more than len(vals) values panics.
 func deterministicSource(vals ...uint64) *randSource {
 	buf := make([]byte, len(vals)*8)
 	for i, v := range vals {
@@ -42,6 +41,56 @@ func median(vals []float64) float64 {
 		return (vals[n/2-1] + vals[n/2]) / 2
 	}
 	return vals[n/2]
+}
+
+// --- seeded source (deterministic) ------------------------------------------
+
+func TestSeed_Golden(t *testing.T) {
+	// Pins the output for one seed. If this fails, existing users' seeds no
+	// longer reproduce their data: that is a breaking change.
+	rs := newSeededRandSource(42)
+	for i, want := range []int{755, 988, 812, 720, 488} {
+		v, err := randomInt(rs, 0, 1000, "", 1.0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v != want {
+			t.Errorf("value %d: got %d, want %d", i, v, want)
+		}
+	}
+}
+
+func TestSeed_SameSeedRepeats(t *testing.T) {
+	// 2000 draws spans several buffer refills.
+	a, b := newSeededRandSource(0), newSeededRandSource(0)
+	for i := 0; i < 2000; i++ {
+		va, err := a.Uint64()
+		if err != nil {
+			t.Fatal(err)
+		}
+		vb, err := b.Uint64()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if va != vb {
+			t.Fatalf("draw %d: %d != %d", i, va, vb)
+		}
+	}
+}
+
+func TestSeed_DifferentSeedsDiffer(t *testing.T) {
+	// Includes seeds differing only in the highest bits, to catch truncation.
+	seen := map[uint64]uint64{}
+	for _, seed := range []uint64{0, 1, 2, 1 << 32, 1 << 63, math.MaxUint64} {
+		v, err := newSeededRandSource(seed).Uint64()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if prev, ok := seen[v]; ok {
+			t.Errorf("seeds %d and %d both start with %d", prev, seed, v)
+		}
+		seen[v] = seed
+	}
 }
 
 // --- applySkew (deterministic) ----------------------------------------------
@@ -227,6 +276,62 @@ func TestRandomInt_FullCoverageWithSkew(t *testing.T) {
 				t.Errorf("skew=%q: value %d never appeared in 10000 samples", skew, i)
 			}
 		}
+	}
+}
+
+func TestRandomInt_WideRange(t *testing.T) {
+	// Ranges whose width overflows int must stay in bounds and reach both
+	// halves of the range, rather than collapsing onto min.
+	ranges := []struct{ min, max int }{
+		{math.MinInt, math.MaxInt},
+		{0, math.MaxInt},
+		{math.MinInt, 0},
+		{math.MinInt + 1, math.MaxInt - 1},
+	}
+	for _, r := range ranges {
+		mid := r.min/2 + r.max/2
+		for _, skew := range []string{"", "low", "high"} {
+			rs := newRandSource()
+			below, odd := 0, 0
+			const n = 10_000
+			for i := 0; i < n; i++ {
+				v, err := randomInt(rs, r.min, r.max, skew, 2.0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if v < r.min || v > r.max {
+					t.Fatalf("[%d,%d] skew=%q: out of range: %d", r.min, r.max, skew, v)
+				}
+				if v < mid {
+					below++
+				}
+				if v%2 != 0 {
+					odd++
+				}
+			}
+			// Expected fraction below mid: 0.5 uniform, ~0.71 low, ~0.29 high.
+			want := map[string]float64{"": 0.5, "low": math.Sqrt(0.5), "high": 1 - math.Sqrt(0.5)}[skew]
+			if got := float64(below) / n; math.Abs(got-want) > 0.05 {
+				t.Errorf("[%d,%d] skew=%q: fraction below midpoint = %.3f, want ~%.3f", r.min, r.max, skew, got, want)
+			}
+			// Without skew, the low-order bits must be random too.
+			if got := float64(odd) / n; skew == "" && math.Abs(got-0.5) > 0.05 {
+				t.Errorf("[%d,%d]: fraction odd = %.3f, want ~0.5", r.min, r.max, got)
+			}
+		}
+	}
+}
+
+func TestRandomInt_WideRangeSkewHighMax(t *testing.T) {
+	// Strong skew rounds the unit value up to exactly 1.0; the result must
+	// clamp to max instead of wrapping around.
+	rs := deterministicSource(1<<53 - 1)
+	v, err := randomInt(rs, math.MinInt, math.MaxInt, "high", 5.0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v != math.MaxInt {
+		t.Errorf("got %d, want %d", v, math.MaxInt)
 	}
 }
 
